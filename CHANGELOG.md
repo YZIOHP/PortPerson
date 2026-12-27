@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1.1: Realtek adapter fix
+
+### Fixed
+- **Realtek adapters (RTL8153 and similar) failing with "Could not claim the adapter's data interface"** ([#1](https://github.com/YZIOHP/PortPerson/issues/1)). Android's own Realtek driver was re-attaching to the adapter just before the app switched it to standard Ethernet (ECM) mode, so Android refused the switch. The app now keeps that driver detached until the switch is done, and checks that it worked.
+- If the adapter still can't be switched, the error now says why and shows which USB configuration is active.
+
 ## v1.1.0: Findings, Switch & Traffic tabs, Connection Test
 
 The port test works exactly as before. It now also analyzes everything the switch port sends while it listens, and the results are organized into tabs.

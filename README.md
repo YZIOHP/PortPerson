@@ -15,7 +15,7 @@ No root needed. No ads, no accounts, no tracking. Made by **YZIOHP**. For use on
 
 ## Download
 
-Get the latest **`PortPerson-v1.1.0.apk`** from [Releases](../../releases). Open it on your phone and allow "Install unknown apps" for your browser or file manager when Android asks.
+Get the latest **`PortPerson-v1.1.1.apk`** from [Releases](../../releases). Open it on your phone and allow "Install unknown apps" for your browser or file manager when Android asks.
 
 ## What it does
 

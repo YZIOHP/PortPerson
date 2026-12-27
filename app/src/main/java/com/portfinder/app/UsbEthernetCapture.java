@@ -81,6 +81,8 @@ public final class UsbEthernetCapture {
     private int ntbSequence;
     private volatile byte[] macAddress;
     private int originalConfigValue = -1;
+    /** True once the kernel driver was detached without being handed the adapter back. */
+    private boolean driverDetached;
 
     public UsbEthernetCapture(UsbManager usbManager, UsbDevice device, Plan plan, Listener listener) {
         this.usbManager = usbManager;
@@ -233,28 +235,17 @@ public final class UsbEthernetCapture {
         }
         if (conn == null) throw new IOException("Android could not open the adapter");
         originalConfigValue = activeConfigValue();
-
-        // Detach whatever kernel driver (r8152, cdc_ether, ...) currently owns the adapter.
+        driverDetached = false;
         status("Taking the adapter over from Android's driver…");
-        for (int c = 0; c < device.getConfigurationCount(); c++) {
-            UsbConfiguration cfg = device.getConfiguration(c);
-            for (int i = 0; i < cfg.getInterfaceCount(); i++) {
-                UsbInterface intf = cfg.getInterface(i);
-                if (conn.claimInterface(intf, true)) conn.releaseInterface(intf);
-            }
-        }
 
         if (plan.mode == Mode.ASIX) {
+            claimAll();
+            releaseAll();
             startAsix();
             return;
         }
 
-        if (device.getConfigurationCount() > 1) {
-            boolean switched = conn.setConfiguration(plan.config);
-            status(switched ? "Switched adapter to standard " + plan.mode + " mode"
-                            : "Adapter configuration unchanged (it may already be in " + plan.mode + " mode)");
-            sleep(300); // give the adapter a moment to re-enumerate its interfaces
-        }
+        if (device.getConfigurationCount() > 1 && originalConfigValue != plan.config.getId()) switchConfiguration();
 
         macAddress = readMacAddress();
 
@@ -263,8 +254,10 @@ public final class UsbEthernetCapture {
             throw new IOException("Could not claim the adapter's control interface");
         }
         if (plan.dataIdle.getId() != plan.control.getId() && !conn.claimInterface(plan.dataIdle, true)) {
+            int active = activeConfigValue();
             close();
-            throw new IOException("Could not claim the adapter's data interface");
+            throw new IOException("Could not claim the adapter's data interface (configuration " + active
+                    + " active, " + plan.config.getId() + " needed)");
         }
 
         int ctlId = plan.control.getId();
@@ -294,6 +287,55 @@ public final class UsbEthernetCapture {
             notifyThread.start();
         }
         status("Listening on " + describe(device) + " [" + plan.mode + "]");
+    }
+
+    /**
+     * Switches the adapter to the configuration that holds its standard ECM/NCM mode.
+     *
+     * Linux refuses to change a USB configuration (EBUSY) while any driver, including this app, holds
+     * one of its interfaces. releaseInterface() can't be used to get there: Android hands the
+     * interface straight back to the kernel driver (r8152 on Realtek adapters). Closing the connection
+     * with the interfaces still claimed frees them without that, so nothing holds the adapter when it
+     * is reopened and switched.
+     */
+    private void switchConfiguration() throws IOException {
+        int wanted = plan.config.getId();
+        claimAll();
+        driverDetached = true;
+        conn.close();
+        conn = null;
+        try {
+            conn = usbManager.openDevice(device);
+        } catch (RuntimeException ignored) {
+        }
+        if (conn == null) throw new IOException("Android could not reopen the adapter");
+
+        boolean accepted = conn.setConfiguration(plan.config);
+        sleep(300); // let the new interfaces appear, and any kernel driver react to them
+        int active = activeConfigValue();
+        if (active > 0 ? active != wanted : !accepted) {
+            close();
+            throw new IOException(accepted
+                    ? "Android's own driver switched the adapter back (configuration " + active + ", " + wanted + " needed)"
+                    : "Android refused to switch the adapter to " + plan.mode + " mode (configuration " + active + ", " + wanted + " needed)");
+        }
+        status("Switched adapter to standard " + plan.mode + " mode");
+    }
+
+    /** Claims every interface that exists in the active configuration, detaching kernel drivers. */
+    private void claimAll() {
+        for (int c = 0; c < device.getConfigurationCount(); c++) {
+            UsbConfiguration cfg = device.getConfiguration(c);
+            for (int i = 0; i < cfg.getInterfaceCount(); i++) conn.claimInterface(cfg.getInterface(i), true);
+        }
+    }
+
+    /** Releases every interface; Android then lets the kernel driver attach to it again. */
+    private void releaseAll() {
+        for (int c = 0; c < device.getConfigurationCount(); c++) {
+            UsbConfiguration cfg = device.getConfiguration(c);
+            for (int i = 0; i < cfg.getInterfaceCount(); i++) conn.releaseInterface(cfg.getInterface(i));
+        }
     }
 
     public void stop() {
@@ -381,7 +423,14 @@ public final class UsbEthernetCapture {
      */
     private void restoreConfiguration() {
         if (originalConfigValue <= 0 || plan.config == null || plan.config.getId() == originalConfigValue) return;
-        if (activeConfigValue() == originalConfigValue) return;
+        if (activeConfigValue() == originalConfigValue) {
+            // The switch never happened (or was undone): give the adapter back to Android's driver
+            if (driverDetached) {
+                claimAll();
+                releaseAll();
+            }
+            return;
+        }
         for (int c = 0; c < device.getConfigurationCount(); c++) {
             UsbConfiguration cfg = device.getConfiguration(c);
             if (cfg.getId() == originalConfigValue) {
